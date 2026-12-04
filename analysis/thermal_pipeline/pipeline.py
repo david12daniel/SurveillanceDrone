@@ -56,6 +56,16 @@ class PipelineConfig:
     status_every_s: float = 0.0      # >0 logs a status line periodically
     record_dir: str | None = None
     record_every_n: int = 1          # subsample recording (1 = every frame)
+    fps_warn_threshold: float = 0.5  # fraction of expected fps; below this, the
+                                     # pipeline flags ``low_fps``. Stale-frame
+                                     # timestamps cannot be trusted when the
+                                     # reader is throttled because mono_ts is
+                                     # set at Python read() time, not camera
+                                     # capture time. See stale-frame caveat in
+                                     # FrameBuffer.latest().
+    fps_crit_threshold: float = 0.25 # fraction of expected fps; below this,
+                                     # ``healthy`` goes False (detector should
+                                     # not trust frame ages).
 
 
 @dataclass
@@ -224,10 +234,28 @@ class CapturePipeline:
             return now - self.stats.started_mono > self.config.stale_after_s
         return (now - last) > self.config.stale_after_s
 
+    def is_low_fps(self) -> tuple[bool, bool]:
+        """Check actual fps against configured thresholds.
+
+        Returns (warn, crit) where:
+          warn -- fps < expected_fps * fps_warn_threshold  (frame ages
+                  are less reliable; detector should add margin)
+          crit -- fps < expected_fps * fps_crit_threshold  (frame ages
+                  are untrustworthy; pipeline is unhealthy)
+        """
+        actual = self.stats.fps()
+        expected = float(self.config.fps)
+        if expected <= 0 or actual <= 0:
+            return True, True
+        warn = actual < expected * self.config.fps_warn_threshold
+        crit = actual < expected * self.config.fps_crit_threshold
+        return warn, crit
+
     def is_healthy(self, now: float | None = None) -> bool:
         with self._lock:
             errs = self.stats.consecutive_errors
-        return not self.is_stalled(now) and errs < self.config.max_consecutive_errors
+        _, fps_crit = self.is_low_fps()
+        return not self.is_stalled(now) and errs < self.config.max_consecutive_errors and not fps_crit
 
     def status(self, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
@@ -257,9 +285,12 @@ class CapturePipeline:
             "saved": self.recorder.saved,
             "failures": self.recorder.failures,
         }
+        fps_warn, fps_crit = self.is_low_fps()
+        snapshot["low_fps"] = fps_warn
+        snapshot["fps_critical"] = fps_crit
         snapshot["healthy"] = not stalled and (
             snapshot["consecutive_errors"] < self.config.max_consecutive_errors
-        )
+        ) and not fps_crit
         return snapshot
 
     # -- consumer convenience --------------------------------------------

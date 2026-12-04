@@ -26,17 +26,30 @@ FrameSource (thread) ──► FrameBuffer (latest-wins) ──► Detector (D2.
 
 ## Health Model
 
-Three orthogonal failure signals:
+Four orthogonal failure signals:
 
 | Signal | Trigger | What it means |
 |--------|---------|---------------|
 | `stalled` | No frame for `stale_after_s` (default 0.5 s) | USB unplug, camera firmware wedge, thermal shutdown |
 | `erroring` | `consecutive_errors ≥ max_consecutive_errors` (25) | Format negotiation failure, driver bug |
 | `shape_rejects` | Frame at different resolution than expected | Driver auto-renegotiated after glitch — silently rescaled frames destroy the GSD chain |
+| `low_fps` / `fps_critical` | Measured fps drops below `fps_warn_threshold` (warn, default 0.5×) or `fps_crit_threshold` (critical, default 0.25×) of expected fps | Reader thread throttled — frame timestamps are unreliable; detector should add margin or hold state |
+
+The `low_fps` signal exists because frame `mono_ts` is set at Python read()
+time, not camera capture time. If the reader thread is slowed (GIL contention,
+ffmpeg pipe buffering), a frame physically captured 4+ seconds ago can appear
+0.03 s old. The stale-frame veto in `FrameBuffer.latest()` cannot distinguish
+this case without hardware capture timestamps (task #53). The fps veto is the
+workaround: when fps drops below threshold, the pipeline goes unhealthy and
+consumers should not trust frame ages.
+
+Status dict fields: `low_fps` (bool, warn threshold), `fps_critical` (bool,
+crit threshold). `healthy` is False when `fps_critical` is True, even if the
+pipeline is not stalled and has no errors.
 
 The mission app **must** distinguish "no target found" (sensor healthy, empty
-FOV) from "sensor unhealthy" (stalled / erroring). Both produce the same
-picture — only the health counters tell them apart.
+FOV) from "sensor unhealthy" (stalled / erroring / fps_critical). Both produce
+the same picture — only the health counters tell them apart.
 
 ## Drop Policy (Latest-Frame-Wins)
 

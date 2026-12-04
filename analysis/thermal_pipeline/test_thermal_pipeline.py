@@ -274,3 +274,63 @@ def test_recorder_writes_lossless_16bit_png(tmp_path):
     back = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     assert back.dtype == np.uint16
     assert int(back.max()) == 65535, "16-bit dynamic range must survive the round trip"
+
+
+# ------------------------------------------------------------- fps veto ----
+
+class SlowSource:
+    """Emits frames well below the configured fps, simulating a throttled reader.
+
+    This reproduces the stale-frame timing pathology: when the reader thread is
+    slowed (GIL contention, pipe buffer full), ``mono_ts`` is set at Python
+    read() time rather than camera-capture time, so the stale-veto in
+    FrameBuffer.latest() under-estimates frame age. The low-fps veto is the
+    workaround until the T13 provides hardware capture timestamps (#53).
+    """
+
+    name = "slow"
+
+    def __init__(self, interval_s: float = 0.5, shape=(H, W)):
+        self.interval_s = interval_s
+        self.shape = shape
+        self._seq = 0
+
+    def open(self):
+        pass
+
+    def read(self):
+        time.sleep(self.interval_s)
+        self._seq += 1
+        return ThermalFrame(
+            seq=self._seq, mono_ts=time.monotonic(), wall_ts=time.time(),
+            data=np.full(self.shape, 1234, dtype=np.uint16),
+        )
+
+    def close(self):
+        pass
+
+    def describe(self):
+        return {"source": "slow", "interval_s": self.interval_s}
+
+
+def test_low_fps_heath_flag_with_slow_reader():
+    """A source slower than expected fps should trigger low_fps and eventually
+    fps_critical, making the pipeline unhealthy even though it is not stalled."""
+    src = SlowSource(interval_s=0.3)  # ~3.3 fps vs expected 25 fps
+    cfg = PipelineConfig(width=W, height=H, fps=25, stale_after_s=0.5,
+                         fps_warn_threshold=0.5,   # warn < 12.5 fps
+                         fps_crit_threshold=0.25,   # crit < 6.25 fps
+                         error_backoff_s=0.0)
+    pipe = CapturePipeline(src, cfg)
+    try:
+        pipe.start()
+        time.sleep(0.35)  # let one or two frames arrive
+        st = pipe.status()
+        assert st["frames_published"] >= 1, "at least one frame should have arrived"
+        assert st["low_fps"] is True, "slow source should trigger low_fps warn"
+        assert st["fps_critical"] is True, "3.3 fps < 6.25 should be fps_critical"
+        assert st["healthy"] is False, "fps_critical makes the pipeline unhealthy"
+        assert st["stalled"] is False, "pipeline is not stalled -- frames are arriving"
+        assert st["consecutive_errors"] == 0, "no errors occurred"
+    finally:
+        pipe.stop()
