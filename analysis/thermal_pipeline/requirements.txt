@@ -1,0 +1,13 @@
+# D2.5 UVC thermal capture pipeline — SBC runtime dependencies
+#
+# Install: pip install -r requirements.txt
+# Add opencv-python-headless if using the OpenCV V4L2 backend (fallback).
+# Add ffmpeg if using the ffmpeg V4L2 backend (preferred).
+#
+# For the NanoPi M5 (RK3399Pro, ARM64 Ubuntu):
+#   sudo apt install ffmpeg python3-numpy
+#   pip install opencv-python-headless   # only if ffmpeg unavailable
+#
+# Both backends import as needed; neither is a hard requirement at import time.
+
+numpy>=1.24

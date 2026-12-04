@@ -230,8 +230,11 @@ class FfmpegV4L2Source(_BaseSource):
             "-",
         ]
         try:
+            # stderr=DEVNULL prevents the OS pipe buffer from filling when ffmpeg
+            # writes diagnostics (a full pipe blocks ffmpeg, freezing capture).
             self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=self._frame_bytes * 2
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                bufsize=self._frame_bytes * 2,
             )
         except OSError as exc:  # pragma: no cover - depends on host
             raise SourceError(f"failed to start ffmpeg: {exc}") from exc

@@ -132,7 +132,7 @@ def test_wait_new_returns_on_arrival():
 def test_synthetic_source_emits_16bit_frames_of_the_right_shape():
     with SyntheticSource(W, H, realtime=False) as src:
         frames = [src.read() for _ in range(3)]
-    assert all(f.dtype == np.uint16 and f.data.shape == (H, W) for f in frames)
+    assert all(f.data.dtype == np.uint16 and f.data.shape == (H, W) for f in frames)
     assert [f.seq for f in frames] == [1, 2, 3]
     assert frames[0].mono_ts <= frames[1].mono_ts
 

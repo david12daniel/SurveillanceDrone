@@ -231,8 +231,15 @@ class CapturePipeline:
 
     def status(self, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
+        # Read fields under lock, compute stalled inline to avoid
+        # re-entering the lock via self.is_stalled() (deadlock).
         with self._lock:
             last = self.stats.last_frame_mono
+            stalled = (
+                (now - self.stats.started_mono > self.config.stale_after_s)
+                if last is None
+                else (now - last > self.config.stale_after_s)
+            )
             snapshot = {
                 "frames_published": self.stats.frames_published,
                 "read_errors": self.stats.read_errors,
@@ -241,7 +248,7 @@ class CapturePipeline:
                 "fps": round(self.stats.fps(), 2),
                 "uptime_s": round(now - self.stats.started_mono, 2),
                 "last_frame_age_s": None if last is None else round(now - last, 3),
-                "stalled": self.is_stalled(now),
+                "stalled": stalled,
             }
         snapshot["buffer"] = self.buffer.stats_snapshot()
         snapshot["source"] = self.source.describe()
@@ -250,7 +257,7 @@ class CapturePipeline:
             "saved": self.recorder.saved,
             "failures": self.recorder.failures,
         }
-        snapshot["healthy"] = not snapshot["stalled"] and (
+        snapshot["healthy"] = not stalled and (
             snapshot["consecutive_errors"] < self.config.max_consecutive_errors
         )
         return snapshot

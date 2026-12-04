@@ -92,10 +92,8 @@ class FrameBuffer:
                 self.stats.drop_source_gap += frame.seq - self._seq_seen - 1
             self._seq_seen = frame.seq
 
-            if (
-                self._latest is not None
-                and self._consumed_seq is not None
-                and self._latest.seq != self._consumed_seq
+            if self._latest is not None and (
+                self._consumed_seq is None or self._latest.seq != self._consumed_seq
             ):
                 # The previous frame was never taken -- it is now obsolete.
                 self.stats.drop_downstream += 1
@@ -119,15 +117,29 @@ class FrameBuffer:
                 rejected frame stays in the slot, is not re-counted, and the
                 caller gets None -- the caller must decide what "no usable
                 frame" means (typically: hold state, do not command the FC).
+
+        Note: ``now`` is captured **inside** the lock so the age check reflects
+        the actual consumption time even when there is producer-side lock
+        contention (the stale-veto under-estimates age when ``now`` is captured
+        before acquire).
+
+        **Duplicate-frame behaviour:** if no new frame arrives between two
+        calls, ``latest()`` returns the same frame both times. The consumer
+        (detector in D2.6) **must** track ``frame.seq`` and skip processing
+        when ``seq`` has not changed; otherwise it will re-process the same
+        data and waste NPU cycles. The ``wait_new()`` convenience method
+        blocks until a frame with a higher ``seq`` exists and is the
+        recommended entry point for the detector loop.
         """
-        now = time.monotonic()
         with self._lock:
             frame = self._latest
             if frame is None:
                 return None
-            if max_age_s is not None and frame.age_s(now) > max_age_s:
-                self.stats.drop_stale_skip += 1
-                return None
+            if max_age_s is not None:
+                now = time.monotonic()
+                if frame.age_s(now) > max_age_s:
+                    self.stats.drop_stale_skip += 1
+                    return None
             self._consumed_seq = frame.seq
             self.stats.taken += 1
             return frame
